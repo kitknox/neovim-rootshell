@@ -86,3 +86,6 @@ tags
 /contrib/result-*
 
 CMakeUserPresets.json
+
+# Swift package build products
+/.build/
