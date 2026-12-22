@@ -4,8 +4,12 @@ import PackageDescription
 let package = Package(
     name: "neovim-rootshell",
     platforms: [.iOS("18.0")],
-    products: [.library(name: "nvim", targets: ["nvim"])],
+    products: [.library(name: "nvim", targets: ["nvim", "NeovimRuntime"])],
     targets: [
+        .target(
+            name: "NeovimRuntime",
+            resources: [.copy("NvimRuntime")]
+        ),
         .binaryTarget(
             name: "nvim",
             url: "https://github.com/kitknox/neovim-rootshell/releases/download/v0.1.0/nvim.xcframework.zip",

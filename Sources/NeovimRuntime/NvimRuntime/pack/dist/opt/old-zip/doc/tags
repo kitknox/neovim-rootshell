@@ -1,0 +1,16 @@
+g:zipPlugin_ext	pi_zip.txt	/*g:zipPlugin_ext*
+g:zip_exec	pi_zip.txt	/*g:zip_exec*
+g:zip_extractcmd	pi_zip.txt	/*g:zip_extractcmd*
+g:zip_nomax	pi_zip.txt	/*g:zip_nomax*
+g:zip_pwsh	pi_zip.txt	/*g:zip_pwsh*
+g:zip_unzipcmd	pi_zip.txt	/*g:zip_unzipcmd*
+g:zip_zipcmd	pi_zip.txt	/*g:zip_zipcmd*
+pi_zip.txt	pi_zip.txt	/*pi_zip.txt*
+zip	pi_zip.txt	/*zip*
+zip-contents	pi_zip.txt	/*zip-contents*
+zip-copyright	pi_zip.txt	/*zip-copyright*
+zip-extension	pi_zip.txt	/*zip-extension*
+zip-history	pi_zip.txt	/*zip-history*
+zip-manual	pi_zip.txt	/*zip-manual*
+zip-usage	pi_zip.txt	/*zip-usage*
+zip-x	pi_zip.txt	/*zip-x*

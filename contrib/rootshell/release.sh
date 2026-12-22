@@ -36,6 +36,8 @@ for item in nvim.xcframework NvimRuntime; do
     COPYFILE_DISABLE=1 zip -q -X -r "$dist/$item.zip" "$item" -x '*.DS_Store' '*/._*'
 done
 (cd "$dist" && shasum -a 256 *.zip THIRD_PARTY_NOTICES.txt >SHA256SUMS)
+# Publish the runtime alongside the binary pin in the Swift package.
+rsync -a --delete --exclude '.DS_Store' --exclude '._*' NvimRuntime/ "$root/Sources/NeovimRuntime/NvimRuntime/"
 checksum=$(swift package compute-checksum "$dist/nvim.xcframework.zip")
 cat >"$root/Package.swift" <<SWIFT
 // swift-tools-version: 5.9
@@ -44,8 +46,12 @@ import PackageDescription
 let package = Package(
     name: "neovim-rootshell",
     platforms: [.iOS("18.0")],
-    products: [.library(name: "nvim", targets: ["nvim"])],
+    products: [.library(name: "nvim", targets: ["nvim", "NeovimRuntime"])],
     targets: [
+        .target(
+            name: "NeovimRuntime",
+            resources: [.copy("NvimRuntime")]
+        ),
         .binaryTarget(
             name: "nvim",
             url: "https://github.com/kitknox/neovim-rootshell/releases/download/$version/nvim.xcframework.zip",

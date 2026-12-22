@@ -29,8 +29,7 @@ contrib/rootshell/tests/test.sh "$SIMULATOR_UDID"
 
 The probe exercises concurrent TUI sessions, streams, CLI arguments, grammar
 queries, terminal replies, shell jobs and a mock language server. Test real
-servers and keyboard gestures in the app. The app compares the headers in
-each release with its own copies before embedding the framework.
+servers and keyboard gestures in the app. The app imports the framework headers directly.
 
 ## Port layout
 
@@ -50,7 +49,9 @@ each release with its own copies before embedding the framework.
 
 After a clean build and passing tests, run `contrib/rootshell/release.sh v0.1.0`
 with the intended version. Review the generated package manifest and
-`build/rootshell/dist/SHA256SUMS`. Commit the manifest, then publish the
+`build/rootshell/dist/SHA256SUMS`. Commit the manifest and the complete generated
+`Sources/NeovimRuntime/NvimRuntime` tree (including ignored files with
+`git add -f Sources/NeovimRuntime/NvimRuntime`), then publish the
 four files in that directory against the exact release commit. Verify the
 downloaded archives before updating the app. Upstream uses its own version
 tags. Push only the fork branch and the specific fork release ref.
