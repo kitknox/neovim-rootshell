@@ -1,5 +1,5 @@
-Neovim for rootshell v0.1.0 (modified Neovim 0.13.0)
-https://github.com/kitknox/neovim-rootshell/tree/v0.1.0
+Neovim for rootshell v0.1.1 (modified Neovim 0.13.0)
+https://github.com/kitknox/neovim-rootshell/tree/v0.1.1
 Helix highlighting queries adapted from https://github.com/kitknox/helix-rootshell/tree/v0.1.10/runtime/queries
 
 --- source/LICENSE.txt ---
