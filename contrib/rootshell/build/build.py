@@ -110,8 +110,33 @@ edit(
 )
 edit(
     "luajit/src/lib_os.c",
+    "  int status;\n  if (L->base < L->top && tvisbool(L->base))",
+    '  int status;\n  lua_getfield(L, LUA_REGISTRYINDEX, "nvim.thread");\n'
+    '  if (lua_toboolean(L, -1)) return luaL_error(L, "os.exit is unavailable in a worker");\n'
+    "  lua_pop(L, 1);\n"
+    "  if (L->base < L->top && tvisbool(L->base))",
+)
+edit(
+    "luajit/src/lib_os.c",
     '#if LJ_TARGET_PSVITA\n  lua_pushliteral(L, "C");',
     '#if 1\n  lua_pushliteral(L, "C");',
+)
+# Desktop Neovim exits without closing its Lua state, so scripts never see their
+# finalizers run during teardown. Here the state does close. Release its native
+# objects, but do not run Lua code against an editor that is gone.
+edit(
+    "luajit/src/lj_gc.c",
+    "  while (gcref(G(L)->gc.mmudata) != NULL)\n    gc_finalize(L);\n",
+    """  global_State *g = G(L);
+  while (gcref(g->gc.mmudata) != NULL) {
+    GCudata *ud = gco2ud(gcnext(gcref(g->gc.mmudata)));
+    cTValue *mo = lj_meta_fastg(g, tabref(ud->metatable), MM_gc);
+    /* newproxy() objects are empty. */
+    if (mo && (ud->len == 0 || !tvisfunc(mo) || isluafunc(funcV(mo))))
+      setgcrefnull(ud->metatable);
+    gc_finalize(L);
+  }
+""",
 )
 run(
     "make",
@@ -129,6 +154,7 @@ run(
     cwd="luajit",
 )
 copy(deps / "luv/src", "include/luv")
+run(sys.executable, Path(__file__).resolve().with_name("luv.py"), cwd="include/luv")
 ts = deps / "treesitter/lib"
 incs = [
     "-I" + str(p)

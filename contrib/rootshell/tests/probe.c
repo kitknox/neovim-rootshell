@@ -2,12 +2,15 @@
 #include "SharedGrammars.h"
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static bool allowed(const char *path) {
@@ -87,9 +90,49 @@ static void cli(RSHost host, const char *name, char **args, int status) {
     assert(status ? result != 0 : result == 0);
 }
 
+// A host stream that notices use after rs_nvim_run has returned.
+static atomic_int returned, stale;
+static int watch(void *cookie, const char *data, int len) {
+    (void)data;
+    if ((intptr_t)cookie <= returned) stale = 1;
+    return len;
+}
+
+// Quit with something still running. The caller must not wait for it.
+static void busy(RSHost host, const char *name, int expected) {
+    char script[64];
+    snprintf(script, sizeof script, "+luafile $HOME/%s.lua", name);
+    time_t start = time(NULL);
+    host.output = host.error = funopen((void *)(intptr_t)(returned + 1), NULL, watch, NULL, NULL);
+    setvbuf(host.output, NULL, _IONBF, 0);
+    char *args[] = {"nvim", "--headless", "-u", "NONE", "-i", "NONE", script, "+qa!"};
+    int status = rs_nvim_run(&host, 8, args);
+    returned++;
+    fprintf(stderr, "%s exited %d\n", name, status);
+    assert(status == expected);
+    assert(time(NULL) - start < 4);
+}
+
+// End a pending uv.fs_open. Nobody receives the file, so it must get closed.
+static void open_pipe(const char *dir, const char *name) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    int fd = open(path, O_WRONLY);
+    while (write(fd, "x", 1) == 1) usleep(20000);  // Until alarm()
+    assert(errno == EPIPE);
+    close(fd);
+}
+
+static int open_files(void) {
+    int n = 0;
+    for (int fd = 0; fd < 1024; fd++) n += fcntl(fd, F_GETFD) != -1;
+    return n;
+}
+
 static void *headless(void *arg) {
-    char *args[] = {"nvim", "--headless", "-u", "NONE", "-i", "NONE", "+luafile $HOME/check.lua", "+qa!"};
-    return (void *)(intptr_t)rs_nvim_run(arg, 8, args);
+    char *args[] = {"nvim", "--headless", "-u", "NONE", "-i", "NONE", "+luafile $HOME/check.lua",
+                    "+luafile $HOME/workers.lua", "+qa!"};
+    return (void *)(intptr_t)rs_nvim_run(arg, 9, args);
 }
 
 static void *interactive(void *arg) {
@@ -99,7 +142,7 @@ static void *interactive(void *arg) {
 
 int main(int argc, char **argv) {
     assert(argc == 3 || argc == 4);
-    alarm(30);
+    alarm(45);
     signal(SIGPIPE, SIG_IGN);
     char initial[PATH_MAX];
     assert(getcwd(initial, sizeof initial));
@@ -129,6 +172,29 @@ int main(int argc, char **argv) {
     cli(hosts[0], "edit", (char *[]){"nvim", "--headless", "-u", "NONE", "-i", "NONE",
         "-n", "-R", "-O", "+2", "-c", "lua assert(vim.o.readonly and vim.fn.line('.') == 2 and vim.fn.winnr('$') == 2)",
         "-c", "lua io.stdout:write(vim.fn.argv(0), vim.fn.argv(1))", "+qa!", "--", "a file.txt", "-name", NULL}, 0);
+    char path[PATH_MAX];
+    int files = open_files();
+    const char *pipes[] = {"pipe", "pipe-open", "pipe-thread", "pipe-pool"};
+    for (int i = 0; i < 4; i++) {
+        snprintf(path, sizeof path, "%s/%s", hosts[1].cwd, pipes[i]);
+        assert(!mkfifo(path, 0600));
+    }
+    busy(hosts[1], "boundary", 1);
+    while (open_files() > files) usleep(20000);  // The loop gets closed. Until alarm()
+    busy(hosts[1], "linger", 1);
+    snprintf(path, sizeof path, "%s/linger", hosts[1].cwd);
+    assert(access(path, F_OK));  // Still running
+    busy(hosts[1], "closing", 1);
+    open_pipe(hosts[1].cwd, "pipe-thread");
+    busy(hosts[1], "pool", 0);
+    open_pipe(hosts[1].cwd, "pipe-pool");
+    busy(hosts[1], "request", 1);
+    open_pipe(hosts[1].cwd, "pipe-open");
+    snprintf(path, sizeof path, "%s/pipe", hosts[1].cwd);
+    int pipe_fd = open(path, O_WRONLY | O_NONBLOCK);
+    assert(pipe_fd >= 0 && write(pipe_fd, "x", 1) == 1);
+    close(pipe_fd);
+    while (open_files() > files + 1) usleep(20000);  // request.lua leaves one open
     for (int i = 0; i < 3; i++) {
         pthread_t threads[2];
         for (int j = 0; j < 2; j++) assert(!pthread_create(&threads[j], NULL, headless, &hosts[j]));
@@ -176,5 +242,6 @@ int main(int argc, char **argv) {
     }
     void *status;
     assert(!pthread_join(thread, &status) && !status);
+    assert(!stale);
     return 0;
 }

@@ -7,10 +7,32 @@
 #include <sys/stat.h>
 
 extern int nvim_main(int argc, char **argv);
+extern void runtime_search_path_validate(void);
+extern void update_runtime_search_path_thread(bool force);
 _Thread_local const RSHost *rs_host;
 _Thread_local int ios_server_rpc_fd = -1;
 static _Thread_local char **env;
 static _Thread_local char cwd[PATH_MAX];
+
+typedef struct {
+  pthread_mutex_t lock;
+  RSHost host;
+  void *loop;          // NULL before the loop opens and once it is closing
+  int refs;
+  int pending;         // Workers to wait for. Editor thread only.
+  void *paths;
+  void (*release_paths)(void *);
+} RSSession;
+
+struct RSLaunch {
+  RSSession *session;
+  RSHost host;
+  char **env;
+  char cwd[PATH_MAX];
+};
+
+static _Thread_local RSSession *session;
+static _Thread_local RSLaunch *worker;
 
 char **rs_environ(void) { return env; }
 
@@ -94,6 +116,147 @@ int rs_chdir(const char *path)
   return 0;
 }
 
+static void free_env(char **list)
+{
+  if (list) for (char **v = list; *v; v++) free(*v);
+  free(list);
+}
+
+static char **copy_env(const char *const *list)
+{
+  size_t count = 0;
+  while (list && list[count]) count++;
+  char **copy = calloc(count + 1, sizeof(*copy));
+  for (size_t i = 0; copy && i < count; i++) {
+    if (!(copy[i] = strdup(list[i]))) {
+      free_env(copy);
+      return NULL;
+    }
+  }
+  return copy;
+}
+
+static void session_release(RSSession *s)
+{
+  pthread_mutex_lock(&s->lock);
+  bool last = --s->refs == 0;
+  pthread_mutex_unlock(&s->lock);
+  if (!last) return;
+  if (s->paths) s->release_paths(s->paths);
+  pthread_mutex_destroy(&s->lock);
+  free(s);
+}
+
+// The host closes its streams when rs_nvim_run returns. Lua keeps the ones it
+// was opened with, so anything that can outlive the call gets this instead.
+static FILE *null_stream;
+static void open_null(void) { null_stream = fopen("/dev/null", "r+"); }
+
+static bool drop_streams(RSHost *host)
+{
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, open_null);
+  host->input = host->output = host->error = null_stream;
+  return null_stream != NULL;
+}
+
+static void free_launch(RSLaunch *l)
+{
+  session_release(l->session);
+  free_env(l->env);
+  free(l);
+}
+
+RSLaunch *rs_launch(void)
+{
+  // A worker's Lua state goes away when it returns, so it cannot own others.
+  if (worker || !session->loop) return NULL;
+  runtime_search_path_validate();
+  update_runtime_search_path_thread(false);
+  RSLaunch *l = calloc(1, sizeof(*l));
+  if (!l) return NULL;
+  l->host = session->host;
+  if (!drop_streams(&l->host) || !(l->env = copy_env((const char *const *)env))) {
+    free(l);
+    return NULL;
+  }
+  strlcpy(l->cwd, cwd, sizeof l->cwd);
+  l->session = session;
+  pthread_mutex_lock(&session->lock);
+  session->refs++;
+  pthread_mutex_unlock(&session->lock);
+  session->pending++;
+  return l;
+}
+
+void rs_cancel(RSLaunch *l)
+{
+  if (!l) return;
+  rs_done();
+  free_launch(l);
+}
+
+void rs_done(void) { session->pending--; }
+int rs_pending(void) { return session->pending; }
+
+void rs_enter(RSLaunch *l)
+{
+  worker = l;
+  session = l->session;
+  rs_host = &l->host;
+  env = l->env;
+  strlcpy(cwd, l->cwd, sizeof cwd);
+}
+
+// Pool threads go on to serve other editors, so leave nothing behind.
+void rs_leave(void)
+{
+  RSLaunch *l = worker;
+  l->env = env;
+  worker = NULL;
+  session = NULL;
+  rs_host = NULL;
+  env = NULL;
+  *cwd = 0;
+  free_launch(l);
+}
+
+static void set_loop(void *loop)
+{
+  pthread_mutex_lock(&session->lock);
+  session->loop = loop;
+  pthread_mutex_unlock(&session->lock);
+}
+
+void rs_loop_open(void *loop) { set_loop(loop); }
+void rs_loop_closing(void) { set_loop(NULL); }
+
+void *rs_loop_lock(void)
+{
+  pthread_mutex_lock(&session->lock);
+  return session->loop;
+}
+
+void rs_loop_unlock(void) { pthread_mutex_unlock(&session->lock); }
+
+void *rs_paths_lock(void)
+{
+  pthread_mutex_lock(&session->lock);
+  return session->paths;
+}
+
+void rs_paths_unlock(void) { pthread_mutex_unlock(&session->lock); }
+
+void rs_paths_set(void *paths, void (*release)(void *))
+{
+  pthread_mutex_lock(&session->lock);
+  void *old = session->paths;
+  session->paths = paths;
+  session->release_paths = release;
+  pthread_mutex_unlock(&session->lock);
+  if (old) release(old);
+}
+
 // Publish only the latest geometry. Only the TUI thread may touch Neovim.
 typedef struct Watch {
   struct Watch *next;
@@ -175,19 +338,70 @@ int rs_lsp(const char *name, const char *workspace)
   return -1;
 }
 
+// Owned by the thread that waits for the editor.
+typedef struct {
+  pthread_t thread;
+  pthread_mutex_t lock;
+  pthread_cond_t changed;
+  bool done, running;
+  int status;
+} Run;
+
 typedef struct {
   const RSHost *host;
   int argc;
   char **args;
   int rpc;
+  Run *run;
 } Invocation;
 
-static _Thread_local pthread_t server;
-static _Thread_local bool has_server;
+static _Thread_local Run *server;
+static _Thread_local Run *run;
+static _Thread_local int exit_status;
+
+static void post(int status, bool running)
+{
+  if (!run) return;
+  Run *r = run;
+  run = NULL;
+  pthread_mutex_lock(&r->lock);
+  r->status = status;
+  r->running = running;
+  r->done = true;
+  pthread_cond_signal(&r->changed);
+  pthread_mutex_unlock(&r->lock);
+}
+
+static int wait_for(Run *r)
+{
+  pthread_mutex_lock(&r->lock);
+  while (!r->done) pthread_cond_wait(&r->changed, &r->lock);
+  pthread_mutex_unlock(&r->lock);
+  if (r->running) pthread_detach(r->thread);
+  else pthread_join(r->thread, NULL);
+  int status = r->status;
+  pthread_cond_destroy(&r->changed);
+  pthread_mutex_destroy(&r->lock);
+  free(r);
+  return status;
+}
+
+static _Thread_local bool returned;
+bool rs_returned(void) { return returned; }
+
+void rs_return(int status)
+{
+  returned = true;
+  if (server) wait_for(server);  // It borrows this host.
+  server = NULL;
+  drop_streams(&session->host);
+  post(status, true);
+}
 
 _Noreturn void rs_exit(int status)
 {
-  pthread_exit((void *)(intptr_t)status);
+  exit_status = status;
+  pthread_exit(NULL);
 }
 
 static void finish(void *arg)
@@ -195,11 +409,15 @@ static void finish(void *arg)
   Invocation *inv = arg;
   rs_unwatch();
   if (ios_server_rpc_fd >= 0) close(ios_server_rpc_fd);
-  if (has_server) pthread_join(server, NULL);
-  if (env) for (char **v = env; *v; v++) free(*v);
-  free(env);
+  if (server) wait_for(server);
+  free_env(env);
+  if (session) {
+    rs_loop_closing();
+    session_release(session);
+  }
   free(inv->args);
   free(inv);
+  post(exit_status, false);
 }
 
 static void *invoke(void *arg)
@@ -207,59 +425,62 @@ static void *invoke(void *arg)
   Invocation *inv = arg;
   rs_host = inv->host;
   ios_server_rpc_fd = inv->rpc;
-  int result = 1;
+  run = inv->run;
   pthread_cleanup_push(finish, inv);
-  const char *const *values = rs_host->environment;
-  size_t count = 0;
-  while (values[count]) count++;
-  env = calloc(count + 1, sizeof(*env));
+  session = calloc(1, sizeof(*session));
+  if (!session) rs_exit(1);
+  pthread_mutex_init(&session->lock, NULL);
+  session->refs = 1;
+  session->host = *inv->host;
+  rs_host = &session->host;
+  env = copy_env(rs_host->environment);
   if (!env) rs_exit(1);
-  for (size_t i = 0; i < count; i++) {
-    if (!(env[i] = strdup(values[i]))) rs_exit(1);
-  }
   if (rs_chdir(rs_host->cwd)) rs_exit(1);
-  result = nvim_main(inv->argc, inv->args);
+  exit_status = nvim_main(inv->argc, inv->args);
   pthread_cleanup_pop(1);
-  return (void *)(intptr_t)result;
+  return NULL;
 }
 
-static int launch(pthread_t *tid, const RSHost *host, int argc, char **argv, int rpc)
+static Run *launch(const RSHost *host, int argc, char **argv, int rpc)
 {
   Invocation *inv = calloc(1, sizeof(*inv));
-  if (!inv) return -1;
-  inv->args = calloc(argc + 2, sizeof(char *));
-  if (!inv->args) { free(inv); return -1; }
-  inv->rpc = rpc;
-  inv->host = host;
-  inv->args[inv->argc++] = argv[0];
-  if (rpc >= 0) inv->args[inv->argc++] = "--embed";
-  for (int i = 1; i < argc; i++) inv->args[inv->argc++] = argv[i];
+  Run *r = calloc(1, sizeof(*r));
+  char **args = calloc(argc + 2, sizeof(char *));
+  if (!inv || !r || !args) goto fail;
+  *inv = (Invocation){ .host = host, .args = args, .rpc = rpc, .run = r };
+  args[inv->argc++] = argv[0];
+  if (rpc >= 0) args[inv->argc++] = "--embed";
+  for (int i = 1; i < argc; i++) args[inv->argc++] = argv[i];
+  pthread_mutex_init(&r->lock, NULL);
+  pthread_cond_init(&r->changed, NULL);
   pthread_attr_t attr;
   pthread_attr_init(&attr);
   pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
-  int error = pthread_create(tid, &attr, invoke, inv);
+  int error = pthread_create(&r->thread, &attr, invoke, inv);
   pthread_attr_destroy(&attr);
-  if (error) { free(inv->args); free(inv); return -1; }
-  return 0;
+  if (!error) return r;
+fail:
+  free(args);
+  free(r);
+  free(inv);
+  return NULL;
 }
 
 int ios_start_nvim_server_thread(int fd, int argc, char **argv)
 {
-  if (has_server || launch(&server, rs_host, argc, argv, fd)) {
+  if (server || !(server = launch(rs_host, argc, argv, fd))) {
     close(fd);
     return -1;
   }
-  has_server = true;
   return 0;
 }
 
 int rs_nvim_run(const RSHost *host, int argc, char **argv)
 {
-  pthread_t tid;
-  void *result;
   if (!host || !host->environment || !host->parser || !host->cwd ||
-      host->cwd[0] != '/' || argc < 1 || !argv || launch(&tid, host, argc, argv, -1)) return 1;
-  return pthread_join(tid, &result) ? 1 : (int)(intptr_t)result;
+      host->cwd[0] != '/' || argc < 1 || !argv) return 1;
+  Run *r = launch(host, argc, argv, -1);
+  return r ? wait_for(r) : 1;
 }
 
 FILE *rs_fopen(const char *path, const char *mode)

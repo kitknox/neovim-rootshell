@@ -28,7 +28,7 @@ contrib/rootshell/tests/test.sh "$SIMULATOR_UDID"
 ```
 
 The probe exercises concurrent TUI sessions, streams, CLI arguments, grammar
-queries, terminal replies, shell jobs and a mock language server. Test real
+queries, terminal replies, shell jobs, Lua workers and a mock language server. Test real
 servers and keyboard gestures in the app. The app imports the framework headers directly.
 
 ## Port layout
@@ -38,6 +38,20 @@ servers and keyboard gestures in the app. The app imports the framework headers 
 - `src/session.c` owns the editor thread, TUI connection, environment, paths
   and resize events. Keep the host, argv and streams alive until
   `rs_nvim_run` returns.
+- Editor globals are thread local, so a Lua worker (`uv.new_thread`,
+  `uv.queue_work`) starts with empty copies. `RSSession` in `src/session.c`
+  holds what workers share with the editor that started them: the host, event
+  loop and runtime path. Reach editor state through it in any code a worker
+  can run. `build/luv.py` attaches each worker to its session. Workers have
+  no standard streams and cannot start other workers. On exit an editor gives
+  its workers and pending libuv requests about two seconds each. Then
+  `rs_nvim_run` returns, and the editor thread stays until they finish and its
+  memory is freed. Nothing on that thread may use the host's streams or strings
+  after `rs_return`.
+- No Lua code runs after `rs_return` or in a state that is closing. Desktop
+  Neovim never closes its state on exit, so scripts do not expect it. The
+  collector stops, `nlua_pcall` returns nothing, `luv.py` discards callbacks and
+  `build.py` makes LuaJIT skip script finalizers. Native finalizers still run.
 - `build/uv.py` adapts a private libuv build. Resolve paths on the requesting
   thread before queuing work. Host tasks use synthetic IDs, never OS PIDs.
 - `runtime/` contains Lua adapters. The host consumes the LSP server endpoint

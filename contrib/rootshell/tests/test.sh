@@ -6,7 +6,7 @@ tmp=$(mktemp -d /private/tmp/neovim-test.XXXXXX)
 echo "Test directory $tmp"
 for pane in 0 1; do
     mkdir -p "$tmp/$pane/work"
-    cp contrib/rootshell/tests/check.lua "$tmp/$pane/"
+    cp contrib/rootshell/tests/{check,workers,linger,closing,pool,request,boundary}.lua "$tmp/$pane/"
 done
 printf 'first\nsecond\n' > "$tmp/0/a file.txt"
 cat > "$tmp/0/script.lua" <<'LUA'
@@ -41,6 +41,11 @@ diff -u <(printf '131\n42\nghostty\nlight\n') "$tmp/0/dims"
 diff -u <(printf 'dark\n') "$tmp/0/dark"
 diff -u <(printf 'light\n') "$tmp/0/pinned"
 echo 'Shared grammars, shell, RPC, isolation, resize and theme tests passed'
+for pane in 0 1; do diff -u <(echo ok) "$tmp/$pane/workers"; done
+grep -q 'done' "$tmp/1/linger"
+grep -q 'done' "$tmp/1/flushed"
+if ls "$tmp/1"/forbidden-* 2>/dev/null; then exit 1; fi
+echo 'Worker thread tests passed'
 grep -q 'Usage:' "$tmp/0/help.out"
 grep -q 'NVIM v0.13.0' "$tmp/1/version.out"
 grep -q 'NVIM v0.13.0' "$tmp/0/version.out"

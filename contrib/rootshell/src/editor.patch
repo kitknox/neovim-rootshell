@@ -2763,14 +2763,12 @@
 
  // Tracks the currently executing Lua thread (main or coroutine).
 -lua_State *active_lstate = NULL;
--
--static LuaRef require_ref = LUA_REFNIL;
--
--static uv_thread_t main_thread;
 +__thread lua_State *active_lstate = NULL;
-+
+
+-static LuaRef require_ref = LUA_REFNIL;
 +static __thread LuaRef require_ref = LUA_REFNIL;
-+
+
+-static uv_thread_t main_thread;
 +static __thread uv_thread_t main_thread;
 
  typedef struct {
@@ -2784,7 +2782,42 @@
  # define NLUA_TRACK_REFS
  #endif
 
-@@ -446,7 +446,7 @@
+@@ -329,6 +329,13 @@
+ /// @param[in] nresults Number of results the function returns.
+ int nlua_pcall(lua_State *lstate, int nargs, int nresults)
+ {
++  if (rs_returned()) {
++    lua_pop(lstate, nargs + 1);
++    for (int i = 0; i < nresults; i++) {
++      lua_pushnil(lstate);
++    }
++    return 0;
++  }
+   // Detect broken `_G.debug` (by user code). #41504
+   lua_getglobal(lstate, "debug");
+   if (lua_istable(lstate, -1)) {
+@@ -414,6 +421,20 @@
+   return retval;
+ }
+
++/// Post to the editor that started this worker. The main_loop here is this
++/// thread's own copy. Takes ownership of the allocated first argument.
++static void nlua_schedule_from_thread(Event event)
++{
++  Loop *loop = rs_loop_lock();
++  if (loop) {
++    loop_schedule_deferred(loop, event);
++  }
++  rs_loop_unlock();
++  if (!loop) {
++    xfree(event.argv[0]);
++  }
++}
++
+ static int nlua_luv_thread_cb_cfpcall(lua_State *lstate, int nargs, int nresult, int flags)
+ {
+   return nlua_luv_thread_common_cfpcall(lstate, nargs, nresult, flags, true);
+@@ -446,7 +467,7 @@
      if (status == LUA_ERRMEM && !(flags & LUVF_CALLBACK_NOEXIT)) {
        // Terminate this thread, as the main thread may be able to continue
        // execution.
@@ -2793,22 +2826,40 @@
        lua_close(lstate);
  #ifdef MSWIN
        ExitThread(0);
-@@ -654,6 +654,14 @@
-   no_wait_return--;
-   nlua_unref_global(lstate, cookie.getline);
-   lua_pushboolean(lstate, cookie.got_line);
-+  return 1;
-+}
-+
+@@ -456,12 +477,11 @@
+     }
+     size_t len;
+     const char *error = nlua_get_error(lstate, &len);
+-    loop_schedule_deferred(&main_loop,
+-                           event_create(nlua_luv_error_event,
+-                                        xmemdupz(error, len),
+-                                        (void *)(intptr_t)(is_callback
+-                                                           ? kThreadCallback
+-                                                           : kThread)));
++    nlua_schedule_from_thread(event_create(nlua_luv_error_event,
++                                           xmemdupz(error, len),
++                                           (void *)(intptr_t)(is_callback
++                                                              ? kThreadCallback
++                                                              : kThread)));
+     lua_pop(lstate, 1);  // error message
+     retval = -status;
+   } else {  // LUA_OK
+@@ -657,6 +677,14 @@
+   return 1;
+ }
+
 +static int rs_open_lsp(lua_State *L)
 +{
 +  int fd = rs_lsp(luaL_checkstring(L, 1), luaL_checkstring(L, 2));
 +  if (fd < 0) return 0;
 +  lua_pushinteger(L, fd);
-   return 1;
- }
-
-@@ -763,6 +771,8 @@
++  return 1;
++}
++
+ static int nlua_os_exit(lua_State *lstate)
+ {
+   if (in_fast_callback > 0) {
+@@ -763,6 +791,8 @@
      luv_set_loop(lstate, &main_loop.uv);
      luv_set_callback(lstate, nlua_fast_cfpcall);
    }
@@ -2817,7 +2868,7 @@
    luaopen_luv(lstate);
    lua_pushvalue(lstate, -1);
    lua_setfield(lstate, -3, "uv");
-@@ -813,7 +823,7 @@
+@@ -813,7 +843,7 @@
    lua_getglobal(lstate, "require");
    lua_pushstring(lstate, "vim._init_packages");
    if (nlua_pcall(lstate, 1, 0)) {
@@ -2826,7 +2877,7 @@
      return false;
    }
 
-@@ -1008,12 +1018,19 @@
+@@ -1008,12 +1038,19 @@
 
    lua_State *lstate = luaL_newstate();
    if (lstate == NULL) {
@@ -2848,7 +2899,7 @@
  #ifdef EXITFREE
      nlua_common_free_all_mem(lstate);
  #endif
-@@ -1045,6 +1062,13 @@
+@@ -1045,6 +1082,13 @@
    // Add in the lua standard libraries
    luaL_openlibs(lstate);
 
@@ -2862,7 +2913,7 @@
    // print
    lua_pushcfunction(lstate, &nlua_print);
    lua_setglobal(lstate, "print");
-@@ -1099,7 +1123,7 @@
+@@ -1099,7 +1143,7 @@
 
  #ifdef NLUA_TRACK_REFS
    if (ref_state->ref_count) {
@@ -2871,7 +2922,21 @@
    }
 
    if (nlua_track_refs) {
-@@ -1581,7 +1605,7 @@
+@@ -1163,10 +1207,9 @@
+   lua_pop(lstate, 1);
+
+   if (is_thread) {
+-    loop_schedule_deferred(&main_loop,
+-                           event_create(nlua_print_event,
+-                                        msg_ga.ga_data,
+-                                        (void *)(intptr_t)msg_ga.ga_len));
++    nlua_schedule_from_thread(event_create(nlua_print_event,
++                                           msg_ga.ga_data,
++                                           (void *)(intptr_t)msg_ga.ga_len));
+   } else if (in_fast_callback) {
+     multiqueue_put(main_loop.events, nlua_print_event,
+                    msg_ga.ga_data, (void *)(intptr_t)msg_ga.ga_len);
+@@ -1581,7 +1624,7 @@
  {
    // Don't use shared IObuff; may reenter Lua (e.g. 'statusline' eval during a redraw). #40616
    // This local buf is safe across (re)entrant calls since luaL_loadbuffer() copies before exec.
@@ -2880,7 +2945,7 @@
    char *lcmd = lcmd_buf;
    int lcmd_len = vim_snprintf(lcmd_buf, sizeof(lcmd_buf), fmt, (int)bodylen, body);
    if (lcmd_len >= IOSIZE) {
-@@ -1993,7 +2017,7 @@
+@@ -1993,7 +2036,7 @@
                             + (sizeof(DOEND) - 1));
    // Don't use shared IObuff; may reenter Lua (e.g. 'statusline' eval during a redraw). #40616
    // This local buf is safe across (re)entrant calls since luaL_loadbuffer() copies before exec.
@@ -2889,7 +2954,7 @@
    char *lcmd;
    if (lcmd_len < IOSIZE) {
      lcmd = lcmd_buf;
-@@ -2157,7 +2181,7 @@
+@@ -2157,7 +2200,7 @@
    return true;
  }
 
@@ -2898,7 +2963,7 @@
 
  /// Finds matches for Lua cmdline completion and advances xp->xp_pattern after prefix.
  /// This should be called before xp->xp_pattern is first used.
-@@ -2294,7 +2318,7 @@
+@@ -2294,7 +2337,7 @@
  /// @return true to discard the key
  bool nlua_exec_on_key(int c, char *typed_buf)
  {
@@ -2907,7 +2972,7 @@
 
    if (recursive) {
      return false;
-@@ -2516,7 +2540,7 @@
+@@ -2516,7 +2559,7 @@
    lua_getglobal(L, "require");
    lua_pushstring(L, "vim._core.defaults");
    if (nlua_pcall(L, 1, 0)) {
@@ -3025,7 +3090,7 @@
  # ifndef INIT
 --- a/src/nvim/main.c
 +++ b/src/nvim/main.c
-@@ -1,10 +1,14 @@
+@@ -1,10 +1,15 @@
 -// Make sure extern symbols are exported on Windows
 -#ifdef WIN32
 +// EXTERN definition: __thread for iOS thread-local storage
@@ -3039,16 +3104,15 @@
  #endif
  #include <assert.h>
 +#include <lauxlib.h>
++#include <luv/luv.h>
  #include <limits.h>
  #include <stdbool.h>
  #include <stddef.h>
-@@ -143,9 +147,22 @@
+@@ -143,9 +148,23 @@
 
  #include "main.c.generated.h"
 
 -Loop main_loop;
--
--static char *argv0 = NULL;
 +#ifdef IOS_BUILD
 +extern void ios_init_options_vars(void);
 +static void ios_init_deferred_globals(void) {
@@ -3061,17 +3125,20 @@
 +  ios_init_options_vars();
 +}
 +#endif
-+
+
+-static char *argv0 = NULL;
 +__thread Loop main_loop;
++extern void rs_close_handles(lua_State *lstate, bool keep_async);  // luv.py
 +
 +static __thread char *argv0 = NULL;
 
  // Error messages
  static const char *err_arg_missing = N_("Argument missing after");
-@@ -158,6 +175,10 @@
+@@ -158,6 +177,11 @@
  void event_init(void)
  {
    loop_init(&main_loop, NULL);
++  rs_loop_open(&main_loop);
 +
 +#ifdef IOS_BUILD
 +  ios_init_deferred_globals();
@@ -3079,22 +3146,74 @@
    env_init();
    resize_events = multiqueue_new_child(main_loop.events);
 
-@@ -183,6 +204,14 @@
+@@ -170,6 +194,15 @@
+   TIME_MSG("event init");
+ }
+
++/// Close only this Lua state's handles. EXITFREE intentionally leaves foreign
++/// handles alone. A running worker may still send to an async handle.
++static void close_lua_handles(void)
++{
++  if (get_global_lstate()) {
++    rs_close_handles(get_global_lstate(), rs_pending() > 0);
++  }
++}
++
+ /// @returns false if main_loop could not be closed gracefully
+ static bool event_teardown(void)
+ {
+@@ -183,12 +216,50 @@
    channel_teardown();
    proc_teardown(&main_loop);
    timer_teardown();
-+  // Close only this Lua state's handles, while callbacks and the loop are
-+  // still valid. EXITFREE intentionally leaves foreign handles alone.
-+  if (get_global_lstate() != NULL) {
-+    const int top = lua_gettop(get_global_lstate());
-+    luaL_dostring(get_global_lstate(), "local uv = vim.uv; uv.walk(function(h) "
-+                  "if not uv.is_closing(h) then uv.close(h) end end)");
-+    lua_settop(get_global_lstate(), top);
++  rs_loop_closing();
++  const uint64_t start = os_hrtime();
++  while (rs_pending() && os_hrtime() - start < 2000000000) {
++    loop_poll_events(&main_loop, 50);
 +  }
++  close_lua_handles();
    signal_teardown();
    terminal_teardown();
 
-@@ -223,7 +252,7 @@
++  if (rs_pending()) {
++    loop_close(&main_loop, false);
++    return false;
++  }
+   return loop_close(&main_loop, true);
+ }
+
++/// For Lua states that are closing. See luv.py.
++int rs_discard_callback(lua_State *lstate, int nargs, int nresult, int flags)
++{
++  lua_pop(lstate, nargs + 1);
++  return 0;
++}
++
++/// Workers and libuv requests use this thread's loop and Lua state.
++static bool loop_in_use(void)
++{
++  return rs_pending() || main_loop.uv.active_reqs.count;
++}
++
++/// Stay for whatever still uses the loop, without running more user code.
++static void drain_loop(void)
++{
++  lua_State *lstate = get_global_lstate();
++  if (lstate) {
++    luv_set_callback(lstate, rs_discard_callback);
++  }
++  while (loop_in_use()) {
++    uv_run(&main_loop.uv, UV_RUN_ONCE);
++  }
++  close_lua_handles();
++  uv_run(&main_loop.uv, UV_RUN_NOWAIT);
++  uv_loop_close(&main_loop.uv);
++}
++
+ /// Performs early initialization.
+ static void early_init(mparm_T *paramp)
+ {
+@@ -223,7 +294,7 @@
    // Setup to use the current locale (for ctype() and many other things).
    // NOTE: Translated messages with encodings other than latin1 will not
    // work until set_init_1() has been called!
@@ -3103,7 +3222,7 @@
 
    // tabpage local options (p_ch) must be set before allocating first tabpage.
    set_init_tablocal();
-@@ -259,7 +288,7 @@
+@@ -259,7 +330,7 @@
    TO_SLASH(argv0);
 
    if (!appname_is_valid()) {
@@ -3112,7 +3231,7 @@
      exit(1);
    }
 
-@@ -311,7 +340,7 @@
+@@ -311,7 +382,7 @@
 
    // "--embed --listen …": use stdio as RPC chan only if stdin is a pipe/socket.
    // Otherwise (tty, /dev/null, EOF) wait for a UI.
@@ -3121,7 +3240,7 @@
    bool stdio_rpc = !params.listen_addr || stdin_type == UV_NAMED_PIPE || stdin_type == UV_TCP;
    if (embedded_mode && stdio_rpc) {
      const char *err;
-@@ -350,7 +379,7 @@
+@@ -350,7 +421,7 @@
      uint64_t rv = ui_client_start_server(get_vim_var_str(VV_PROGPATH),
                                           (size_t)params.argc, params.argv);
      if (!rv) {
@@ -3130,7 +3249,7 @@
        os_exit(1);
      }
      ui_client_channel_id = rv;
-@@ -363,7 +392,7 @@
+@@ -363,7 +434,7 @@
    assert(!ui_client_channel_id && !use_builtin_ui);
    // Nvim server...
 
@@ -3139,7 +3258,7 @@
  #ifdef MSWIN
      // Restore the original stderr (pipe to TUI client) so print_mainerr()
      // output is visible in the TUI terminal via the relay in on_channel_output.
-@@ -393,7 +422,7 @@
+@@ -393,7 +464,7 @@
    // Don't redraw until much later.
    RedrawingDisabled++;
 
@@ -3148,7 +3267,7 @@
 
    // Set the default values for the options that use Rows and Columns.
    win_init_size();
-@@ -424,7 +453,7 @@
+@@ -424,7 +495,7 @@
    bool use_remote_ui = (embedded_mode && !headless_mode);
    if (use_remote_ui) {
      if (!stdio_rpc) {
@@ -3157,7 +3276,7 @@
                os_get_pid(), get_vim_var_str(VV_SEND_SERVER));
      }
      TIME_MSG("waiting for UI");
-@@ -452,8 +481,8 @@
+@@ -452,8 +523,8 @@
    if (params.scriptout) {
      scriptout = os_fopen(params.scriptout, params.scriptout_append ? APPENDBIN : WRITEBIN);
      if (scriptout == NULL) {
@@ -3168,7 +3287,17 @@
        os_exit(2);
      }
    }
-@@ -727,10 +756,10 @@
+@@ -718,7 +789,8 @@
+     ui_flush();
+   }
+
+-  if (!event_teardown() && r == 0) {
++  const bool closed = event_teardown();
++  if (!closed && r == 0) {
+     r = 1;  // Exit with error if main_loop did not teardown gracefully.
+   }
+   if (ui_client_channel_id) {
+@@ -727,10 +799,10 @@
      // Call tcdrain() to ensure all output has been transmitted to host terminal.
      // Do this after event_teardown() as libuv events may write to stderr.
      if (stdout_isatty) {
@@ -3181,7 +3310,26 @@
      }
  #endif
    } else {
-@@ -899,7 +928,7 @@
+@@ -739,6 +811,18 @@
+
+   ILOG("Nvim exit: %d", r);
+
++  // Busy workers and their Lua states can take long. The caller does not wait.
++  // No more Lua code runs from here on, so stop the collector and its finalizers.
++  if (get_global_lstate()) {
++    lua_gc(get_global_lstate(), LUA_GCSTOP, 0);
++  }
++  rs_return(r);
++  // The last iteration of loop_close() can finish the last worker, so check the
++  // loop itself.
++  if (!closed && uv_backend_fd(&main_loop.uv) >= 0) {
++    drain_loop();
++  }
++
+ #ifdef EXITFREE
+   free_all_mem();
+ #endif
+@@ -899,7 +983,7 @@
    FUNC_ATTR_NORETURN
  {
    // 'true' when we are sure to exit, e.g., after a deadly signal
@@ -3190,7 +3338,7 @@
 
    // Prevent repeated calls into this method.
    if (really_exiting) {
-@@ -918,7 +947,7 @@
+@@ -918,7 +1002,7 @@
    }
    if (errmsg != NULL && errmsg[0] != NUL) {
      bool has_eol = '\n' == errmsg[strlen(errmsg) - 1];
@@ -3199,7 +3347,7 @@
    }
    if (ui_client_channel_id) {
      os_exit(1);
-@@ -929,7 +958,7 @@
+@@ -929,7 +1013,7 @@
    FOR_ALL_BUFFERS(buf) {
      if (buf->b_ml.ml_mfp != NULL && buf->b_ml.ml_mfp->mf_fname != NULL) {
        if (errmsg != NULL) {
@@ -3208,7 +3356,7 @@
        }
        ml_sync_all(false, false, true);  // preserve all swap files
        break;
-@@ -939,7 +968,7 @@
+@@ -939,7 +1023,7 @@
    ml_close_all(false);              // close all memfiles, without deleting
 
    if (errmsg != NULL) {
@@ -3217,7 +3365,7 @@
    }
 
    getout(1);
-@@ -1010,11 +1039,11 @@
+@@ -1010,11 +1094,11 @@
        // Redirect stderr to stdout so this error appears in the terminal.
        dup2(STDOUT_FILENO, STDERR_FILENO);
  #endif
@@ -3232,7 +3380,7 @@
        os_exit(1);
      }
      ui_client_channel_id = chan;
-@@ -1037,14 +1066,14 @@
+@@ -1037,14 +1121,14 @@
    Object o = nlua_exec(s, NULL, a, kRetObject, NULL, &err);
    kv_destroy(args);
    if (ERROR_SET(&err)) {
@@ -3249,7 +3397,7 @@
      os_exit(2);
    }
 
-@@ -1054,33 +1083,33 @@
+@@ -1054,33 +1138,33 @@
    for (size_t i = 0; i < rvobj.data.dict.size; i++) {
      if (strequal(rvobj.data.dict.items[i].key.data, "errmsg")) {
        if (rvobj.data.dict.items[i].value.type != kObjectTypeString) {
@@ -3290,7 +3438,7 @@
      os_exit(2);
    }
    api_free_object(o);
-@@ -1179,7 +1208,7 @@
+@@ -1179,7 +1263,7 @@
  #endif
 
            String data = api_metadata_raw();
@@ -3299,7 +3447,7 @@
            if (written_bytes < 0) {
              semsg(_("E5420: Failed to write to file: %s"), os_strerror((int)written_bytes));
            }
-@@ -1471,7 +1500,7 @@
+@@ -1471,7 +1555,7 @@
              vim_snprintf(IObuff, IOSIZE,
                           _("Attempt to open script file again: \"%s %s\"\n"),
                           argv[-1], argv[0]);
@@ -3308,7 +3456,7 @@
              os_exit(2);
            }
            parmp->scriptin = argv[0];
-@@ -1628,6 +1657,16 @@
+@@ -1628,6 +1712,16 @@
 
  static void check_and_set_isatty(mparm_T *paramp)
  {
@@ -3325,7 +3473,7 @@
    stdin_isatty = os_isatty(STDIN_FILENO);
    stdout_isatty = os_isatty(STDOUT_FILENO);
    stderr_isatty = os_isatty(STDERR_FILENO);
-@@ -2238,7 +2277,7 @@
+@@ -2238,7 +2332,7 @@
    lua_getglobal(L, "require");
    lua_pushstring(L, "vim._core.exrc");
    if (nlua_pcall(L, 1, 0)) {
@@ -3334,7 +3482,7 @@
    }
  }
 
-@@ -2314,15 +2353,15 @@
+@@ -2314,15 +2408,15 @@
 
    signal_stop();              // kill us with CTRL-C here, if you like
 
@@ -3346,17 +3494,16 @@
    }
    if (msg3 != NULL) {
 -    fprintf(stderr, ": \"%s\"", msg3);
--  }
++    fprintf(rs_host->error, ": \"%s\"", msg3);
+   }
 -  fprintf(stderr, _("\nMore info with \""));
 -  fprintf(stderr, "%s -h\"\n", prgname);
-+    fprintf(rs_host->error, ": \"%s\"", msg3);
-+  }
 +  fprintf(rs_host->error, _("\nMore info with \""));
 +  fprintf(rs_host->error, "%s -h\"\n", prgname);
  }
 
  /// Prints version information for "nvim -v" or "nvim --version".
-@@ -2341,38 +2380,38 @@
+@@ -2341,38 +2435,38 @@
  {
    signal_stop();              // kill us with CTRL-C here, if you like
 
@@ -5766,7 +5913,7 @@
 
  /// Initialize the execution stack.
  void estack_init(void)
-@@ -292,12 +292,12 @@
+@@ -292,16 +292,13 @@
    tv_list_set_ret(rettv, stacktrace_create());
  }
 
@@ -5780,12 +5927,14 @@
 +static __thread bool runtime_search_path_valid_thread = false;
 +static __thread int *runtime_search_path_ref = NULL;
 +static __thread RuntimeSearchPath runtime_search_path;
-+static __thread RuntimeSearchPath runtime_search_path_thread;
-+static __thread uv_mutex_t runtime_search_path_mutex;
 
  void runtime_init(void)
  {
-@@ -345,7 +345,7 @@
+-  uv_mutex_init(&runtime_search_path_mutex);
+ }
+
+ /// Get DIP_ flags from the [where] argument of a :runtime command.
+@@ -345,7 +342,7 @@
    source_runtime(arg, flags);
  }
 
@@ -5794,7 +5943,7 @@
 
  /// Set the completion context for the :runtime command.
  void set_context_in_runtime_cmd(expand_T *xp, const char *arg)
-@@ -666,7 +666,7 @@
+@@ -666,7 +663,7 @@
  {
    int ref;
    RuntimeSearchPath path = runtime_search_path_get_cached(&ref);
@@ -5803,16 +5952,25 @@
 
    ArrayOf(String) rv = runtime_get_named_common(lua, pat, all, path, buf, sizeof buf, arena);
 
-@@ -678,7 +678,7 @@
+@@ -677,11 +674,13 @@
+ ArrayOf(String) runtime_get_named_thread(bool lua, Array pat, bool all)
  {
    // TODO(bfredl): avoid contention between multiple worker threads?
-   uv_mutex_lock(&runtime_search_path_mutex);
+-  uv_mutex_lock(&runtime_search_path_mutex);
 -  static char buf[MAXPATHL];
+-  ArrayOf(String) rv = runtime_get_named_common(lua, pat, all, runtime_search_path_thread,
 +  static __thread char buf[MAXPATHL];
-   ArrayOf(String) rv = runtime_get_named_common(lua, pat, all, runtime_search_path_thread,
++  // The editor that started this worker owns the path.
++  const RuntimeSearchPath *path = rs_paths_lock();
++  ArrayOf(String) rv = runtime_get_named_common(lua, pat, all,
++                                                path ? *path : (RuntimeSearchPath)KV_INITIAL_VALUE,
                                                  buf, sizeof buf, NULL);
-   uv_mutex_unlock(&runtime_search_path_mutex);
-@@ -801,7 +801,7 @@
+-  uv_mutex_unlock(&runtime_search_path_mutex);
++  rs_paths_unlock();
+   return rv;
+ }
+
+@@ -801,7 +800,7 @@
                                CharVec *after_path, char *pack_entry, size_t pack_entry_len,
                                size_t pos_in_rtp)
  {
@@ -5821,7 +5979,7 @@
    char *(start_pat[]) = { "/pack/*/start/*", "/start/*" };  // NOLINT
    for (int i = 0; i < 2; i++) {
      if (pack_entry_len + strlen(start_pat[i]) + 1 > sizeof buf) {
-@@ -836,7 +836,7 @@
+@@ -836,7 +835,7 @@
    RuntimeSearchPath search_path = KV_INITIAL_VALUE;
    CharVec after_path = KV_INITIAL_VALUE;
 
@@ -5830,7 +5988,33 @@
    for (char *entry = p_pp; *entry != NUL;) {
      char *cur_entry = entry;
      size_t buflen = copy_option_part(&entry, buf, MAXPATHL, ",");
-@@ -1266,9 +1266,9 @@
+@@ -943,16 +942,21 @@
+   }
+ }
+
++static void runtime_search_path_free_thread(void *path)
++{
++  runtime_search_path_free(*(RuntimeSearchPath *)path);
++  xfree(path);
++}
++
+ void update_runtime_search_path_thread(bool force)
+ {
+   if (!force && !(runtime_search_path_valid && !runtime_search_path_valid_thread)) {
+     return;
+   }
+
+-  uv_mutex_lock(&runtime_search_path_mutex);
+-  runtime_search_path_free(runtime_search_path_thread);
+-  runtime_search_path_thread = copy_runtime_search_path(runtime_search_path);
+-  uv_mutex_unlock(&runtime_search_path_mutex);
++  RuntimeSearchPath *path = xmalloc(sizeof(*path));
++  *path = copy_runtime_search_path(runtime_search_path);
++  rs_paths_set(path, runtime_search_path_free_thread);
+   runtime_search_path_valid_thread = true;
+ }
+
+@@ -1266,9 +1270,9 @@
  }
 
  // used for "cookie" of add_pack_plugin()
@@ -5843,7 +6027,7 @@
 
  static void add_pack_plugins(bool opt, int num_fnames, char **fnames, bool all, void *cookie)
  {
-@@ -1345,7 +1345,7 @@
+@@ -1345,7 +1349,7 @@
 
  static bool add_pack_start_dir(int num_fnames, char **fnames, bool all, void *cookie)
  {
@@ -5852,7 +6036,7 @@
    for (int i = 0; i < num_fnames; i++) {
      char *(start_pat[]) = { "/start/*", "/pack/*/start/*" };  // NOLINT
      for (int j = 0; j < 2; j++) {
-@@ -2066,7 +2066,7 @@
+@@ -2066,7 +2070,7 @@
  scriptitem_T *new_script_item(char *const name, scid_T *const sid_out)
    FUNC_ATTR_NONNULL_RET
  {
