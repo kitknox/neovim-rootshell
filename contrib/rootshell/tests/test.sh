@@ -47,8 +47,8 @@ grep -q 'done' "$tmp/1/flushed"
 if ls "$tmp/1"/forbidden-* 2>/dev/null; then exit 1; fi
 echo 'Worker thread tests passed'
 grep -q 'Usage:' "$tmp/0/help.out"
-grep -q 'NVIM v0.13.0' "$tmp/1/version.out"
-grep -q 'NVIM v0.13.0' "$tmp/0/version.out"
+grep -q 'NVIM v0.13.1-dev' "$tmp/1/version.out"
+grep -q 'NVIM v0.13.1-dev' "$tmp/0/version.out"
 grep -q 'bad-option' "$tmp/0/invalid.err"
 test -s "$tmp/0/api.out"
 test -s "$tmp/0/startup.log"

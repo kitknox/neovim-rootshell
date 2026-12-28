@@ -490,7 +490,7 @@
  /// history then it is moved to the front.
 --- a/src/nvim/context.c
 +++ b/src/nvim/context.c
-@@ -63,18 +63,18 @@
+@@ -63,15 +63,15 @@
  #include "context.c.generated.h"
 
  /// Nesting depth of ctx_switch() calls that changed curwin.
@@ -500,10 +500,6 @@
  /// curwin saved by the outermost curwin-changing ctx_switch() (0: none).
 -static handle_T _ctx_saved_curwin = 0;
 +static __thread handle_T _ctx_saved_curwin = 0;
-
- /// Whether an explicit :cd/:tcd/:lcd/:bcd/chdir() happened since the innermost ctx_switch().
--static bool _ctx_did_chdir = false;
-+static __thread bool _ctx_did_chdir = false;
 
  /// Namespace for the extmarks tracking a Context's kCtxVisual/kCtxMarks positions.
  static uint32_t ctx_marks_ns(void)
@@ -1697,6 +1693,18 @@
 
 --- a/src/nvim/fileio.c
 +++ b/src/nvim/fileio.c
+@@ -106,9 +106,9 @@
+ static const char *e_auchangedbuf = N_("E812: Autocommands changed buffer or buffer name");
+ 
+ /// CWD at the last shorten_fnames(): the parent dir of relative buffer names. Empty if unknown.
+-static char fnames_dir[MAXPATHL] = "";
++static __thread char fnames_dir[MAXPATHL] = "";
+ /// PERF: Incremented when `fnames_dir` changes, i.e. Nvim changed CWD. Avoids slow getcwd() check.
+-static unsigned fnames_gen = 0;
++static __thread unsigned fnames_gen = 0;
+ 
+ // Bitmask with 0x80 set in each byte of a uint64_t word, used to detect
+ // non-ASCII bytes (high bit set) in multiple bytes at once.
 @@ -289,7 +289,7 @@
    char *old_b_fname = NULL;
    int using_b_ffname;
@@ -4406,9 +4414,9 @@
    bool negative = false;
 --- a/src/nvim/option.c
 +++ b/src/nvim/option.c
-@@ -137,22 +137,22 @@
- static const char e_cannot_have_more_than_hundred_quickfix[]
-   = N_("E1543: Cannot have more than a hundred quickfix/location lists");
+@@ -139,22 +139,22 @@
+ static const char e_failed_resizing_quickfix_stack[]
+   = N_("E1544: Failed resizing the quickfix/location list stack");
 
 -static char *p_term = NULL;
 -static char *p_ttytype = NULL;

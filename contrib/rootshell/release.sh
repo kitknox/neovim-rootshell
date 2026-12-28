@@ -18,7 +18,7 @@ test -s NvimRuntime/doc/tags
 dist=$(mktemp -d "$out/release.XXXXXX")
 trap 'rm -rf "$dist"' EXIT
 {
-    echo "Neovim for rootshell $version (modified Neovim 0.13.0)"
+    echo "Neovim for rootshell $version (modified Neovim 0.13.1-dev, release-0.13 at f6705a81df)"
     echo "https://github.com/kitknox/neovim-rootshell/tree/$version"
     echo "Helix highlighting queries adapted from https://github.com/kitknox/helix-rootshell/tree/v0.1.10/runtime/queries"
     for license in source/LICENSE.txt Helix-LICENSE source/src/{mpack/LICENSE-MIT,lpeg/LICENSE,xdiff/COPYING} \

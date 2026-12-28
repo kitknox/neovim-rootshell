@@ -243,7 +243,7 @@ with (fw / "Info.plist").open("wb") as f:
             CFBundleIdentifier="org.neovim.nvim",
             CFBundleName="nvim",
             CFBundlePackageType="FMWK",
-            CFBundleShortVersionString="0.13.0",
+            CFBundleShortVersionString="0.13.1",
             CFBundleVersion="1",
             MinimumOSVersion="18.0",
             CFBundleSupportedPlatforms=["iPhoneSimulator" if sim else "iPhoneOS"],
