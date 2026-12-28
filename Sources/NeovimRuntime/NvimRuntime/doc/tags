@@ -3598,6 +3598,7 @@ E154	helphelp.txt	/*E154*
 E1541	vi_diff.txt	/*E1541*
 E1542	options.txt	/*E1542*
 E1543	options.txt	/*E1543*
+E1544	options.txt	/*E1544*
 E1546	autocmd.txt	/*E1546*
 E1549	diff.txt	/*E1549*
 E155	sign.txt	/*E155*
@@ -5754,6 +5755,7 @@ dev-tools-tui	dev_tools.txt	/*dev-tools-tui*
 dev-ui	dev.txt	/*dev-ui*
 dev-ui-events	dev_arch.txt	/*dev-ui-events*
 dev-ui-multigrid	dev.txt	/*dev-ui-multigrid*
+dev-ui-security	dev.txt	/*dev-ui-security*
 dev-vimpatch	dev_vimpatch.txt	/*dev-vimpatch*
 dev-vimpatch-diff	dev_vimpatch.txt	/*dev-vimpatch-diff*
 dev-vimpatch-doc	dev_vimpatch.txt	/*dev-vimpatch-doc*
@@ -6263,6 +6265,9 @@ ft-gprof-plugin	filetype.txt	/*ft-gprof-plugin*
 ft-groff-syntax	syntax.txt	/*ft-groff-syntax*
 ft-gsp-syntax	syntax.txt	/*ft-gsp-syntax*
 ft-hare	filetype.txt	/*ft-hare*
+ft-hare-intro	ft_hare.txt	/*ft-hare-intro*
+ft-hare-plugin	ft_hare.txt	/*ft-hare-plugin*
+ft-haredoc-plugin	ft_hare.txt	/*ft-haredoc-plugin*
 ft-haskell-syntax	syntax.txt	/*ft-haskell-syntax*
 ft-help-omni	helphelp.txt	/*ft-help-omni*
 ft-html-indent	indent.txt	/*ft-html-indent*
@@ -6509,7 +6514,6 @@ g:gnat.Tags_Command	ft_ada.txt	/*g:gnat.Tags_Command*
 g:gzip_exec	pi_gzip.txt	/*g:gzip_exec*
 g:hare_recommended_style	ft_hare.txt	/*g:hare_recommended_style*
 g:hare_space_error	ft_hare.txt	/*g:hare_space_error*
-g:haredoc_search_depth	ft_hare.txt	/*g:haredoc_search_depth*
 g:health	health.txt	/*g:health*
 g:icalendar_folding	filetype.txt	/*g:icalendar_folding*
 g:lf_shell_syntax	syntax.txt	/*g:lf_shell_syntax*
@@ -6794,9 +6798,7 @@ g~~	change.txt	/*g~~*
 h	motion.txt	/*h*
 hardcopy	vim_diff.txt	/*hardcopy*
 hare	ft_hare.txt	/*hare*
-hare-intro	ft_hare.txt	/*hare-intro*
-hare-plugin	ft_hare.txt	/*hare-plugin*
-hare-settings	ft_hare.txt	/*hare-settings*
+hare.vim	ft_hare.txt	/*hare.vim*
 has()	vimfn.txt	/*has()*
 has-patch	vimfn.txt	/*has-patch*
 has-python	if_pyth.txt	/*has-python*
@@ -11180,6 +11182,7 @@ zg	spell.txt	/*zg*
 zh	scroll.txt	/*zh*
 zi	fold.txt	/*zi*
 zip	zip.txt	/*zip*
+zip-extensions	zip.txt	/*zip-extensions*
 zip-limitations	zip.txt	/*zip-limitations*
 zip-mappings	zip.txt	/*zip-mappings*
 zip.txt	zip.txt	/*zip.txt*

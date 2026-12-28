@@ -12,8 +12,8 @@ let package = Package(
         ),
         .binaryTarget(
             name: "nvim",
-            url: "https://github.com/kitknox/neovim-rootshell/releases/download/v0.1.1/nvim.xcframework.zip",
-            checksum: "60ab56650dceaae9e690b6bd0b472d4e834369ecdf6677de3b7aadd8bcfc80b5"
+            url: "https://github.com/kitknox/neovim-rootshell/releases/download/v0.1.2/nvim.xcframework.zip",
+            checksum: "019960e6f80b23bcb9c0159aba4eb664be2cd50e9f18f637c822be7d50646042"
         )
     ]
 )
