@@ -12,7 +12,7 @@ python3 contrib/rootshell/build/size.py
 
 The first build downloads dependencies using the checksums in Neovim's
 pinned `cmake.deps/deps.txt`. The build stages upstream's release-0.13
-branch at the commit in `build.sh`, applies `src/runtime-security.patch` and adds the
+branch at the commit in `build.sh`, applies `src/security.patch` and adds the
 HelixKit 0.1.10 highlight queries in `build/rootshell`. Move that directory
 aside for a clean build or before changing source pins. The output includes
 `nvim.xcframework` and `NvimRuntime`. Only the Vim, Vimdoc and query parsers
@@ -36,7 +36,7 @@ servers and keyboard gestures in the app. The app imports the framework headers 
 
 - `src/editor.patch` applies to the staged C sources and generated API
   headers. Review both when upgrading Neovim.
-- `src/runtime-security.patch` has script fixes that the pinned commit lacks.
+- `src/security.patch` has security fixes that the pinned commit lacks.
   Drop each one once upstream includes it.
 - `src/session.c` owns the editor thread, TUI connection, environment, paths
   and resize events. Keep the host, argv and streams alive until

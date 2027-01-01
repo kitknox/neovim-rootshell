@@ -5,7 +5,7 @@ port=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$port/../.." && pwd)
 out="$root/build/rootshell"
 src="$out/source"
-pin=f6705a81df5d1a48ade2314dc312382fbc85c185
+pin=b7883dda3d98f9ef87979e4475eb7a610f748e26
 helix="${HELIX_REPO:-$root/../helix}"
 helix_pin=13de887ebe0c3a8b00306122643f0d2008178e1d
 export GIT_CEILING_DIRECTORIES="$out"
@@ -14,8 +14,8 @@ mkdir -p "$out"
 if [[ ! -d "$src" ]]; then
     staging=$(mktemp -d "$out/source.XXXXXX")
     git -C "$root" archive "$pin" | tar -xf - -C "$staging"
-    # Fixes for bundled scripts that this branch lacks. Drop them at the next bump.
-    (cd "$staging" && git apply "$port/src/runtime-security.patch")
+    # Security fixes that this branch lacks. Drop each one once upstream has it.
+    (cd "$staging" && git apply "$port/src/security.patch")
     echo "$pin" > "$staging/.pin"
     mv "$staging" "$src"
 fi
